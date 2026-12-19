@@ -66,13 +66,14 @@ jobs:
       docker-build: ${{ github.event.client_payload.config['docker-build'] != false }}
       docker-file: ${{ github.event.client_payload.config['docker-file'] || 'Dockerfile' }}
       docker-context: ${{ github.event.client_payload.config['docker-context'] || '.' }}
-      docker-push: ${{ github.event.client_payload.config['docker-push'] == true }}
+      docker-push: ${{ github.event.client_payload.config['docker-push'] == true && github.event.client_payload.event_type != 'pull_request' }}
       docker-platform: ${{ github.event.client_payload.config['docker-platform'] || 'linux/arm64' }}
       image-name: ${{ github.event.client_payload.config['image-name'] }}
       cache-scope: ${{ github.event.client_payload.config['cache-scope'] || 'node-service' }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
+      REGISTRY_TOKEN: ${{ secrets.PACKAGES_PAT }}
 
   node-package-publish:
     needs: [validate, status-pending]
