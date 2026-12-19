@@ -1,0 +1,115 @@
+name: CI Runner
+
+on:
+  repository_dispatch:
+    types: [ci-node-service, ci-node-package-publish]
+
+concurrency:
+  group: ci-${{ github.event.client_payload.repository }}-${{ github.event.client_payload.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  SOURCE_REPO: ${{ github.event.client_payload.repository }}
+  SHA: ${{ github.event.client_payload.sha }}
+  ACTOR: ${{ github.event.client_payload.actor }}
+  SRC_EVENT: ${{ github.event.client_payload.event_type }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate payload
+        env:
+          ALLOWED_REPOS: ${{ vars.SOURCE_REPOS }}   # comma-separated owner/name list
+        run: |
+          set -euo pipefail
+          echo "${ALLOWED_REPOS}" | tr ',' '\n' | tr -d ' ' | grep -Fxq "${SOURCE_REPO}" \
+            || { echo "::error::Source repository not allowed"; exit 1; }
+          [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid SHA"; exit 1; }
+
+  status-pending:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report pending
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_PAT }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          echo "::add-mask::${GH_TOKEN}"
+          gh api -X POST "repos/${SOURCE_REPO}/statuses/${SHA}" \
+            -f state=pending -f context="ci/runner" \
+            -f description="Started (${SRC_EVENT} by ${ACTOR})" \
+            -f target_url="${RUN_URL}" >/dev/null
+
+  node-service:
+    needs: [validate, status-pending]
+    if: ${{ github.event.action == 'ci-node-service' }}
+    # Replace owner if it differs. shared-workflows must be public (this repo is public).
+    uses: miudetalles/shared-workflows/.github/workflows/node-service-ci.yml@main
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-24.04-arm"' }}
+      source-repository: ${{ github.event.client_payload.repository }}
+      source-sha: ${{ github.event.client_payload.sha }}
+      node-version: ${{ github.event.client_payload.config['node-version'] || '22' }}
+      install-command: ${{ github.event.client_payload.config['install-command'] || 'npm ci --ignore-scripts' }}
+      build-command: ${{ github.event.client_payload.config['build-command'] || '' }}
+      test-command: ${{ github.event.client_payload.config['test-command'] || 'npm test -- --runInBand' }}
+      working-directory: ${{ github.event.client_payload.config['working-directory'] || '.' }}
+      cache-dependency-path: ${{ github.event.client_payload.config['cache-dependency-path'] || 'package-lock.json' }}
+      docker-build: ${{ github.event.client_payload.config['docker-build'] != false }}
+      docker-file: ${{ github.event.client_payload.config['docker-file'] || 'Dockerfile' }}
+      docker-context: ${{ github.event.client_payload.config['docker-context'] || '.' }}
+      docker-push: ${{ github.event.client_payload.config['docker-push'] == true }}
+      docker-platform: ${{ github.event.client_payload.config['docker-platform'] || 'linux/arm64' }}
+      image-name: ${{ github.event.client_payload.config['image-name'] }}
+      cache-scope: ${{ github.event.client_payload.config['cache-scope'] || 'node-service' }}
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
+
+  node-package-publish:
+    needs: [validate, status-pending]
+    if: ${{ github.event.action == 'ci-node-package-publish' }}
+    uses: miudetalles/shared-workflows/.github/workflows/node-package-publish.yml@main
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-24.04-arm"' }}
+      source-repository: ${{ github.event.client_payload.repository }}
+      source-sha: ${{ github.event.client_payload.sha }}
+      node-version: ${{ github.event.client_payload.config['node-version'] || '22' }}
+      working-directory: ${{ github.event.client_payload.config['working-directory'] || '.' }}
+      cache-dependency-path: ${{ github.event.client_payload.config['cache-dependency-path'] || 'package-lock.json' }}
+      scope: ${{ github.event.client_payload.config['scope'] }}
+    secrets:
+      SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
+      PACKAGES_PAT: ${{ secrets.PACKAGES_PAT }}
+
+  status-final:
+    needs: [validate, status-pending, node-service, node-package-publish]
+    if: ${{ always() && needs.validate.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report final status
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_PAT }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ needs.validate.result }} ${{ needs.status-pending.result }} ${{ needs.node-service.result }} ${{ needs.node-package-publish.result }}
+        run: |
+          echo "::add-mask::${GH_TOKEN}"
+          STATE=success; DESC="Succeeded"
+          for r in ${RESULTS}; do
+            case "$r" in
+              failure)   STATE=failure; DESC="Failed";    break ;;
+              cancelled) STATE=failure; DESC="Cancelled"; break ;;
+            esac
+          done
+          gh api -X POST "repos/${SOURCE_REPO}/statuses/${SHA}" \
+            -f state="${STATE}" -f context="ci/runner" \
+            -f description="${DESC}" -f target_url="${RUN_URL}" >/dev/null

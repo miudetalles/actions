@@ -1,0 +1,41 @@
+name: CI Cleanup
+
+on:
+  workflow_run:
+    workflows: ["CI Runner"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete completed runner run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -uo pipefail
+          for i in 1 2 3 4 5; do
+            if gh api -X DELETE "repos/${REPO}/actions/runs/${RUN_ID}" 2>/dev/null; then
+              echo "Deleted run ${RUN_ID}"; break
+            fi
+            echo "Attempt ${i} failed; retrying"; sleep $((i * 3))
+          done
+
+      - name: Prune previous cleanup runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SELF: ${{ github.run_id }}
+        run: |
+          gh api --paginate "repos/${REPO}/actions/workflows/cleanup.yml/runs?status=completed&per_page=100" \
+            --jq '.workflow_runs[].id' \
+          | grep -vx "${SELF}" \
+          | xargs -r -I{} gh api -X DELETE "repos/${REPO}/actions/runs/{}" || true
