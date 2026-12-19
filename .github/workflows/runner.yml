@@ -2,7 +2,7 @@ name: CI Runner
 
 on:
   repository_dispatch:
-    types: [ci-node-service, ci-node-package-publish]
+    types: [ci-node-service, ci-node-package-publish, ci-node-frontend]
 
 concurrency:
   group: ci-${{ github.event.client_payload.repository }}-${{ github.event.client_payload.ref }}
@@ -91,8 +91,39 @@ jobs:
       SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
       PACKAGES_PAT: ${{ secrets.PACKAGES_PAT }}
 
+  node-frontend:
+    needs: [validate, status-pending]
+    if: ${{ github.event.action == 'ci-node-frontend' }}
+    uses: miudetalles/shared-workflows/.github/workflows/node-frontend-ci.yml@main
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-24.04-arm"' }}
+      source-repository: ${{ github.event.client_payload.repository }}
+      source-sha: ${{ github.event.client_payload.sha }}
+      source-ref: ${{ github.event.client_payload.ref }}
+      node-version: ${{ github.event.client_payload.config['node-version'] || '22' }}
+      install-command: ${{ github.event.client_payload.config['install-command'] || 'npm ci' }}
+      typecheck-command: ${{ github.event.client_payload.config['typecheck-command'] || 'npx vue-tsc --noEmit' }}
+      lint-command: ${{ github.event.client_payload.config['lint-command'] || '' }}
+      test-shards: ${{ github.event.client_payload.config['test-shards'] || '[1,2,3,4]' }}
+      test-shard-total: ${{ github.event.client_payload.config['test-shard-total'] || 4 }}
+      working-directory: ${{ github.event.client_payload.config['working-directory'] || '.' }}
+      cache-dependency-path: ${{ github.event.client_payload.config['cache-dependency-path'] || 'package-lock.json' }}
+      docker-build: ${{ github.event.client_payload.config['docker-build'] != false }}
+      docker-file: ${{ github.event.client_payload.config['docker-file'] || 'Dockerfile' }}
+      docker-context: ${{ github.event.client_payload.config['docker-context'] || '.' }}
+      docker-build-args: ${{ github.event.client_payload.config['docker-build-args'] || '' }}
+      docker-push: ${{ github.event.client_payload.config['docker-push'] == true && github.event.client_payload.event_type != 'pull_request' }}
+      push-refs: ${{ github.event.client_payload.config['push-refs'] || 'main' }}
+      docker-platform: ${{ github.event.client_payload.config['docker-platform'] || 'linux/arm64' }}
+      image-name: ${{ github.event.client_payload.config['image-name'] }}
+      cache-scope: ${{ github.event.client_payload.config['cache-scope'] || 'node-frontend' }}
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
+      REGISTRY_TOKEN: ${{ secrets.PACKAGES_PAT }}
+
   status-final:
-    needs: [validate, status-pending, node-service, node-package-publish]
+    needs: [validate, status-pending, node-service, node-package-publish, node-frontend]
     if: ${{ always() && needs.validate.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -101,7 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_PAT }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULTS: ${{ needs.validate.result }} ${{ needs.status-pending.result }} ${{ needs.node-service.result }} ${{ needs.node-package-publish.result }}
+          RESULTS: ${{ needs.validate.result }} ${{ needs.status-pending.result }} ${{ needs.node-service.result }} ${{ needs.node-package-publish.result }} ${{ needs.node-frontend.result }}
         run: |
           echo "::add-mask::${GH_TOKEN}"
           STATE=success; DESC="Succeeded"
