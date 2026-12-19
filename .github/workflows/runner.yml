@@ -70,10 +70,14 @@ jobs:
       docker-platform: ${{ github.event.client_payload.config['docker-platform'] || 'linux/arm64' }}
       image-name: ${{ github.event.client_payload.config['image-name'] }}
       cache-scope: ${{ github.event.client_payload.config['cache-scope'] || 'node-service' }}
+      # Release PR to platform-gitops: only for main (prod). develop never opens a prod release.
+      gitops-service: ${{ github.event.client_payload.ref == 'main' && github.event.client_payload.config['gitops-service'] || '' }}
+      gitops-env: ${{ github.event.client_payload.config['gitops-env'] || 'prod' }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
       REGISTRY_TOKEN: ${{ secrets.PACKAGES_PAT }}
+      GITOPS_PAT: ${{ secrets.GITOPS_PAT }}
 
   node-package-publish:
     needs: [validate, status-pending]
