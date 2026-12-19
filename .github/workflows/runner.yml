@@ -78,6 +78,8 @@ jobs:
       SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
       REGISTRY_TOKEN: ${{ secrets.PACKAGES_PAT }}
       GITOPS_PAT: ${{ secrets.GITOPS_PAT }}
+      GITOPS_APP_ID: ${{ secrets.GITOPS_APP_ID }}
+      GITOPS_APP_PRIVATE_KEY: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
 
   node-package-publish:
     needs: [validate, status-pending]
