@@ -2,11 +2,12 @@ name: CI Runner
 
 on:
   repository_dispatch:
-    types: [ci-node-service, ci-node-package-publish, ci-node-frontend]
+    types: [ci-node-service, ci-node-package-publish, ci-node-frontend, ci-rust-desktop]
 
 concurrency:
   group: ci-${{ github.event.client_payload.repository }}-${{ github.event.client_payload.ref }}
-  cancel-in-progress: true
+  # A release from main is never cancelled half-way; the next one waits for it.
+  cancel-in-progress: ${{ github.event.action != 'ci-rust-desktop' || github.event.client_payload.ref != 'main' }}
 
 permissions:
   contents: read
@@ -128,8 +129,25 @@ jobs:
       SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
       REGISTRY_TOKEN: ${{ secrets.PACKAGES_PAT }}
 
+  rust-desktop:
+    needs: [validate, status-pending]
+    if: ${{ github.event.action == 'ci-rust-desktop' }}
+    uses: miudetalles/shared-workflows/.github/workflows/rust-desktop-ci.yml@main
+    with:
+      source-repository: ${{ github.event.client_payload.repository }}
+      source-sha: ${{ github.event.client_payload.sha }}
+      # Releases come only from main; pull requests and other branches stop after the tests.
+      publish: ${{ github.event.client_payload.ref == 'main' && github.event.client_payload.event_type != 'pull_request' }}
+      run-number: ${{ format('{0}', github.event.client_payload.config['run-number']) }}
+      bin-name: ${{ github.event.client_payload.config['bin-name'] }}
+      package-files: ${{ github.event.client_payload.config['package-files'] || 'README.md' }}
+      windows-files: ${{ github.event.client_payload.config['windows-files'] || '' }}
+      linux-packages: ${{ github.event.client_payload.config['linux-packages'] || '' }}
+    secrets:
+      SOURCE_REPO_PAT: ${{ secrets.SOURCE_REPO_PAT }}
+
   status-final:
-    needs: [validate, status-pending, node-service, node-package-publish, node-frontend]
+    needs: [validate, status-pending, node-service, node-package-publish, node-frontend, rust-desktop]
     if: ${{ always() && needs.validate.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -138,7 +156,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_PAT }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULTS: ${{ needs.validate.result }} ${{ needs.status-pending.result }} ${{ needs.node-service.result }} ${{ needs.node-package-publish.result }} ${{ needs.node-frontend.result }}
+          RESULTS: ${{ needs.validate.result }} ${{ needs.status-pending.result }} ${{ needs.node-service.result }} ${{ needs.node-package-publish.result }} ${{ needs.node-frontend.result }} ${{ needs.rust-desktop.result }}
         run: |
           echo "::add-mask::${GH_TOKEN}"
           STATE=success; DESC="Succeeded"
